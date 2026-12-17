@@ -1,5 +1,18 @@
 import { config } from '../config.js';
 
+/**
+ * Every ElevenLabs request goes through this URL builder, because it switches on
+ * Zero Retention Mode. ElevenLabs keeps the recording, the transcript and the
+ * synthesised audio by default; only `enable_logging=false`, sent on EACH request,
+ * makes it delete them when the request completes. EU data residency does not do
+ * that: it decides where data is stored, not whether. If the account loses access
+ * to the mode, let the request fail. Never retry without the parameter.
+ * https://elevenlabs.io/docs/eleven-api/resources/zero-retention-mode
+ */
+function zeroRetentionUrl(path: string): string {
+  return `${config.elevenlabs.baseUrl}${path}?enable_logging=false`;
+}
+
 export async function elevenLabsTranscribe(
   buffer: Buffer,
   filename: string,
@@ -11,7 +24,7 @@ export async function elevenLabsTranscribe(
   form.append('model_id', config.elevenlabs.model);
   if (language) form.append('language_code', language);
 
-  const res = await fetch(`${config.elevenlabs.baseUrl}/v1/speech-to-text`, {
+  const res = await fetch(zeroRetentionUrl('/v1/speech-to-text'), {
     method: 'POST',
     headers: { 'xi-api-key': config.elevenlabs.apiKey },
     body: form,
@@ -107,7 +120,7 @@ export async function elevenLabsTextToSpeech(
   const voiceId =
     (languageCode ? TTS_VOICE_BY_LANG[languageCode] : undefined) ?? config.elevenlabs.ttsVoiceId;
   const res = await fetch(
-    `${config.elevenlabs.baseUrl}/v1/text-to-speech/${voiceId}`,
+    zeroRetentionUrl(`/v1/text-to-speech/${voiceId}`),
     {
       method: 'POST',
       headers: {
