@@ -369,6 +369,7 @@ If allergies were not discussed at all, "". Saying nothing about allergies is NO
 ────────────────────────────────────────────────────────
 currentMedications
 ────────────────────────────────────────────────────────
+"currentMedications" has NO item list: write the medicines in this field itself, never leave it "" because other fields are built from items.
 ONLY medicines the patient takes as their own, from before this illness. Medicine given ON BOARD to treat THIS illness ("I gave him 1 gram of paracetamol") is TREATMENT — never list it here, it is captured elsewhere.
 If the patient named one or more of their own medicines, for EACH write what was SAID, and nothing more:
   • the name (e.g. paracetamol, metformin, amlodipine)
