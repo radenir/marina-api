@@ -406,6 +406,10 @@ const REGION_MAX_KM = 800;
 /** The index's own name: its aliases are as often archaic ("Danzig") as English. */
 const portName = (p: Port) => winAnsi(p.unlocode ? `${p.name} (${p.unlocode})` : p.name);
 
+/** For telling whether a city is the port already marked: "København" is the index's "Kobenhavn". */
+const sameName = (s: string) =>
+  winAnsi(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/ø/g, 'o').replace(/æ/g, 'ae').trim();
+
 const cut = (s: string, font: PDFFont, size: number, room: number) => {
   let out = s;
   while (out && font.widthOfTextAtSize(out, size) > room) out = out.slice(0, -1);
@@ -470,10 +474,10 @@ async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position)
     nearLabels.centred(...near.at({ lat, lon }), winAnsi(name.toUpperCase()), font, 8, LABEL);
   }
   let shown = 0;
-  const portNames = new Set(marked.flatMap((p) => [p.name, p.alt_name]));
+  const portNames = new Set(marked.flatMap((p) => [p.name, ...(p.alt_name ?? '').split(';')]).map(sameName));
   for (const [name, lon, lat] of cities) {
     if (shown === 14) break;
-    if (portNames.has(name) || !near.shows({ lat, lon })) continue;
+    if (portNames.has(sameName(name)) || !near.shows({ lat, lon })) continue;
     const [cx, cy] = near.at({ lat, lon });
     if (!nearLabels.beside(cx, cy, 3, winAnsi(name), font, 7, LABEL)) continue;
     page.drawCircle({ x: cx, y: cy, size: 1.3, color: LABEL });

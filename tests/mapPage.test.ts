@@ -10,10 +10,11 @@
  *     ./node_modules/.bin/tsx tests/mapPage.test.ts [folder to write the PDFs to]
  * Exits non-zero on any failure. Needs pdftk on PATH for the RMD and German forms.
  */
-import { writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { PDFDocument, PDFTextField } from 'pdf-lib';
 import { appendMapPage, parsePosition } from '../src/lib/mapPage.js';
+import { winAnsi } from '../src/lib/photoPages.js';
 import { resolvePort } from '../src/lib/portIndex.js';
 import { fillSeafarerForm, fillNorwegianForm, setPageCount } from '../src/lib/seafarerPdf.js';
 import { fillRmdFormPdftk, fillGermanFormPdftk } from '../src/lib/pdftk.js';
@@ -65,6 +66,17 @@ async function main() {
   check('a name several ports share is not guessed', resolvePort('Georgetown') === null, resolvePort('Georgetown'));
 
   check('a code on two distant ports is not guessed', resolvePort('RULED') === null, resolvePort('RULED'));
+
+  console.log('winAnsi');
+  for (const [from, to] of [
+    ['Gdańsk', 'Gdansk'], ['Elbląg, Grudziądz, Łódź', 'Elblag, Grudziadz, Lódz'], ['ŞANLIURFA, Adapazarı', 'SANLIURFA, Adapazari'],
+    ['Đồng Hới', 'Dong Hoi'], ['Göteborg, Århus, København', 'Göteborg, Århus, København'], ['Granada\u200e', 'Granada'], ['a → b', 'a ? b'],
+  ]) check(`${from} → ${to}`, winAnsi(from) === to, winAnsi(from));
+  {
+    const map = JSON.parse(readFileSync('public/data/coastline.json', 'utf8')) as Record<'cities' | 'countries', [string][]>;
+    const lost = [...map.cities, ...map.countries].map(([n]) => n).filter((n) => winAnsi(n).includes('?') || winAnsi(n.toUpperCase()).includes('?'));
+    check('no place name on the map loses a letter', lost.length === 0, lost);
+  }
 
   console.log('appendMapPage');
   const base = {
@@ -130,6 +142,7 @@ async function main() {
     'date-line': { location: '52.10000, 179.60000', nearestPort: 'USDUT', destination: 'USLAX' },
     'mid-ocean': { location: '-38.00000, -110.00000', nearestPort: 'CLVAP', destination: 'NZAKL' },
     'at-quay': { location: '1.26500, 103.82000', nearestPort: 'SGKEP', destination: 'Nowhere → Port' },
+    'gdansk': { location: '53.95000, 18.55000', nearestPort: 'PLGDN', destination: 'ESBCN' },
     'arctic': { location: '78.20000, 15.60000', nearestPort: '', destination: '', shipName: '' },
     'empty-sea': { location: '-38.00000, -110.00000', nearestPort: '', destination: '' },
   };

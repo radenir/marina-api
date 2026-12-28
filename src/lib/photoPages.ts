@@ -45,9 +45,22 @@ export function photoCaption(examinationId: number | null, takenAt: Date): strin
   return exam ? `${exam} · ${when}` : `Photo taken ${when}`;
 }
 
-/** Helvetica is WinAnsi: anything outside it would throw, so it becomes "?". */
+/** Letters and signs Unicode does not decompose into a plain one. */
+const PLAIN: Record<string, string> = {
+  'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ħ': 'h', 'Ħ': 'H', 'ŧ': 't', 'Ŧ': 'T', 'ı': 'i', 'œ': 'oe', 'Œ': 'OE',
+  '–': '-', '—': '-', '‘': "'", '’': "'", '“': '"', '”': '"', '„': '"', '…': '...',
+};
+
+/**
+ * Text the standard Helvetica can print. It throws on letters outside Latin-1,
+ * so "Gdańsk" becomes "Gdansk"; "Århus" is inside and stays. What has no plain
+ * form (another script, an arrow) becomes "?"; invisible marks are dropped.
+ */
 export function winAnsi(s: string): string {
-  return s.replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+  return s.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/[^\x20-\x7E\xA0-\xFF]/gu, (ch) => {
+    const plain = PLAIN[ch] ?? ch.normalize('NFD').replace(/\p{M}/gu, '');
+    return /^[\x20-\x7E]+$/.test(plain) ? plain : PLAIN[plain] ?? '?';
+  });
 }
 
 /** Same image twice (the officer attached it twice) goes in once. Order kept. */
