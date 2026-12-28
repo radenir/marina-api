@@ -24,7 +24,7 @@ import { mapSummaryToRmdFields } from '../lib/rmdMapper.js';
 import { mapSummaryToSeafarerFields } from '../lib/seafarerMapper.js';
 import { mapSummaryToGermanFields } from '../lib/germanMapper.js';
 import { mapSummaryToNorwegianFields } from '../lib/norwegianMapper.js';
-import { fillSeafarerForm, fillNorwegianForm } from '../lib/seafarerPdf.js';
+import { fillSeafarerForm, fillNorwegianForm, setPageCount } from '../lib/seafarerPdf.js';
 import * as fs from 'fs';
 import { query } from '../lib/db.js';
 import { enqueuePdfEmail, PDF_LIB_TEMPLATES } from '../lib/emailQueue.js';
@@ -60,6 +60,7 @@ import { scoreAndStore } from '../lib/reportScore.js';
 import { renderExamSentence, type MediaAnswer } from '../lib/examMediaProtocols.js';
 import { getConfirmedExamMedia, linkExamMediaToConversation } from '../lib/examMediaStore.js';
 import { getPhotosForPdf, MAX_REPORT_PHOTOS } from '../lib/reportPhotoStore.js';
+import { appendMapPage } from '../lib/mapPage.js';
 import { appendPhotoPages } from '../lib/photoPages.js';
 import { reportFilename } from '../lib/reportFilename';
 
@@ -1241,6 +1242,8 @@ aiRouter.post(
       } catch { /* ignore cleanup errors */ }
     }
 
+    pdfBuffer = await appendMapPage(pdfBuffer, summary);
+
     // A report the officer believes has photos must not go out without them,
     // so a failure here fails the request rather than dropping the photos.
     if (photoIds?.length && req.principal?.type === 'user') {
@@ -1252,6 +1255,8 @@ aiRouter.post(
         return;
       }
     }
+
+    pdfBuffer = await setPageCount(pdfBuffer, template);
 
     const fieldsPopulated = Object.values(summary).filter(
       v => v !== '' && v !== false && v !== null && v !== undefined
@@ -2707,6 +2712,8 @@ aiFreeRouter.post(
         if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
       } catch { /* ignore cleanup errors */ }
     }
+
+    pdfBuffer = await appendMapPage(pdfBuffer, summary);
 
     await auditLog('pdf_generated', req, attributionFromPrincipal(req), {
       file_size_bytes: pdfBuffer.length,

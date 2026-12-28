@@ -81,6 +81,11 @@ export function findNearestPorts(
   return result.slice(0, limit);
 }
 
+/** Great-circle distance between two points, km. */
+export function distanceKm(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  return haversineKm(a.lat, a.lon, b.lat, b.lon);
+}
+
 /** Total number of ports indexed — useful for /health-style checks. */
 export function portCount(): number {
   return load().length;
@@ -138,4 +143,24 @@ export function searchPorts(query: string, limit = 10): Port[] {
   }
   scored.sort((a, b) => b.score - a.score || a.port.name.localeCompare(b.port.name));
   return scored.slice(0, limit).map(s => s.port);
+}
+
+/**
+ * The one port a report field means: a UN/LOCODE, or a full name only one port
+ * has. Null when nothing, or ports in different places, match (there are several called
+ * "Georgetown"), because the caller puts it on a map and a guess would look
+ * like a fact.
+ */
+export function resolvePort(typed: string): Port | null {
+  const q = fold(typed);
+  if (!q) return null;
+  const code = EXONYMS[q] ?? q;
+  const ports = load();
+  const byCode = ports.filter((p) => p.unlocode && fold(p.unlocode) === code);
+  const matches = byCode.length
+    ? byCode
+    : ports.filter((p) => fold(p.name) === q || fold(p.alt_name ?? '') === q);
+  // Two terminals of one port are the same place on a map. The index also has
+  // codes on ports far apart: RULED is both Saint Petersburg and one in Florida.
+  return matches.length && matches.every((p) => distanceKm(p, matches[0]) <= 50) ? matches[0] : null;
 }

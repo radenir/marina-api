@@ -239,7 +239,8 @@ export function mapSummaryToRmdFields(summary: MedicalSummary): Record<string, u
     'Text Field 19': portWithEta(summary.destination, summary.etaDestination),
     'Text Field 20': portWithEta(summary.nearestPort, summary.etaNearestPort),
     'Text Field 21': summary.medicineChestType || '',
-    'Text Field 22': '1 of 1',
+    // "Page 1 of:". The form alone; setPageCount corrects it when pages are appended.
+    'Text Field 22': '6',
 
     // Medical history
     'Text Field 23': summary.currentMedications || '',

@@ -1,0 +1,2 @@
+# Generated map data (scripts/build-coastline.mjs): one 3 MB line, no use as a text diff.
+public/data/coastline.json -diff

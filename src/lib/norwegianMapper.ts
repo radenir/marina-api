@@ -174,6 +174,7 @@ export function mapSummaryToNorwegianFields(summary: MedicalSummary): Record<str
     destination_eta: portWithEta(summary.destination, summary.etaDestination),
     nearest_port_eta: portWithEta(summary.nearestPort, summary.etaNearestPort),
     medicine_chest: str(summary.medicineChestType),
+    // The form alone; setPageCount corrects it when pages are appended.
     pages_total: '4',
 
     // ---- Medicines & allergies ----

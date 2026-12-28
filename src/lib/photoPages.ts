@@ -46,7 +46,7 @@ export function photoCaption(examinationId: number | null, takenAt: Date): strin
 }
 
 /** Helvetica is WinAnsi: anything outside it would throw, so it becomes "?". */
-function winAnsi(s: string): string {
+export function winAnsi(s: string): string {
   return s.replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
 }
 

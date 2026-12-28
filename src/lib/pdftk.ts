@@ -7,6 +7,8 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
+import { PDFDocument, PDFName, PDFString, PDFTextField, StandardFonts } from 'pdf-lib';
+import { fittedSize } from './seafarerPdf.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -122,13 +124,52 @@ export async function fillFormPdftk(
   }
 }
 
-/** Fill the RMD maritime medical form (backwards-compatible wrapper). */
-export function fillRmdFormPdftk(
+/**
+ * A copy of the template in which every one-line box too narrow for its value
+ * has a smaller font, or null when everything fits. Done before pdftk fills the
+ * form, because pdftk draws the text into the PDF at the size it finds there.
+ */
+async function fitTemplate(templatePath: string, data: Record<string, unknown>): Promise<Uint8Array | null> {
+  const doc = await PDFDocument.load(fs.readFileSync(templatePath));
+  // The RMD boxes are set in Courier.
+  const courier = await doc.embedFont(StandardFonts.Courier);
+  let changed = false;
+  for (const field of doc.getForm().getFields()) {
+    const value = data[field.getName()];
+    // Outside Latin-1 pdf-lib cannot measure; Courier is fixed-width, so any letter will do.
+    const measured = typeof value === 'string' ? value.replace(/[^\x20-\x7E]/g, 'x') : '';
+    if (!measured || !(field instanceof PDFTextField) || field.isMultiline()) continue;
+    // Name, date and UTC repeat on later pages in boxes of other widths.
+    for (const widget of field.acroField.getWidgets()) {
+      const da = widget.getDefaultAppearance() ?? field.acroField.getDefaultAppearance() ?? '';
+      const m = da.match(/(\/Cour)\s+([\d.]+)\s+Tf/);
+      if (!m) continue;
+      const size = parseFloat(m[2]);
+      const fitted = fittedSize(measured, widget.getRectangle().width, size, courier);
+      if (fitted >= size) continue;
+      widget.dict.set(PDFName.of('DA'), PDFString.of(da.replace(m[0], `${m[1]} ${fitted} Tf`)));
+      changed = true;
+    }
+  }
+  return changed ? doc.save({ updateFieldAppearances: false }) : null;
+}
+
+/** Fill the RMD maritime medical form, shrinking text that is too wide for its box. */
+export async function fillRmdFormPdftk(
   data: Record<string, unknown>,
   outputPath: string
 ): Promise<Buffer> {
   const templatePath = path.join(process.cwd(), 'public/templates/rmd_form.pdf');
-  return fillFormPdftk(templatePath, data, outputPath);
+  const fitted = await fitTemplate(templatePath, data);
+  if (!fitted) return fillFormPdftk(templatePath, data, outputPath);
+
+  const fittedPath = `${outputPath}.template.pdf`;
+  try {
+    fs.writeFileSync(fittedPath, fitted);
+    return await fillFormPdftk(fittedPath, data, outputPath);
+  } finally {
+    fs.rmSync(fittedPath, { force: true });
+  }
 }
 
 /** Fill the TMAS Germany "Radio Medical Advice Form - Primary". */

@@ -95,10 +95,50 @@ export function fillNorwegianForm(
   return fillBuiltForm('radio-medical-record.pdf', data, outputPath, []);
 }
 
+/** The box for the total number of pages, on the forms that have one. */
+const PAGE_COUNT_FIELD: Record<string, string> = {
+  norwegian: 'pages_total', // "Number of pages sent"
+  rmd: 'Text Field 22', //     "Page 1 of:"
+};
+
+/**
+ * Write the real number of pages into the form, once the map and photo pages
+ * are on. The TMAS checks it to know whether everything arrived. A failure is
+ * logged and leaves the form's own page count: the report still has to go out.
+ */
+export async function setPageCount(pdf: Buffer, template: string): Promise<Buffer> {
+  const name = PAGE_COUNT_FIELD[template];
+  if (!name) return pdf;
+  try {
+    const doc = await PDFDocument.load(pdf);
+    const field = doc.getForm().getTextField(name);
+    field.setText(String(doc.getPageCount()));
+    // pdftk drew the RMD text into the PDF, so the new number is drawn too, in
+    // the form's Courier. The Norwegian form sets NeedAppearances instead; see
+    // fillBuiltForm for why nothing is baked there.
+    if (template === 'rmd') {
+      // Without an explicit width pdf-lib frames the box in black.
+      for (const w of field.acroField.getWidgets()) w.getOrCreateBorderStyle().setWidth(0);
+      field.updateAppearances(await doc.embedFont(StandardFonts.Courier));
+    }
+    return Buffer.from(await doc.save({ updateFieldAppearances: false }));
+  } catch (err) {
+    console.error('[seafarerPdf] page count not updated:', (err as Error).message);
+    return pdf;
+  }
+}
+
 /** Smallest font size a one-line field may shrink to before the text is left to clip. */
 const MIN_FONT_SIZE = 5;
 /** Inner padding viewers leave on each side of a text field, in points. */
 const FIELD_PADDING = 2;
+
+/** The largest size, up to `size`, at which `value` fits a box `boxWidth` wide. */
+export function fittedSize(value: string, boxWidth: number, size: number, font: PDFFont): number {
+  const room = boxWidth - 2 * FIELD_PADDING;
+  const width = font.widthOfTextAtSize(value, size);
+  return width <= room ? size : Math.max(MIN_FONT_SIZE, Math.floor((size * room / width) * 10) / 10);
+}
 
 /**
  * Shrink a one-line field's font so its value fits the box. The narrow boxes
@@ -115,10 +155,8 @@ function fitOneLine(field: PDFTextField, value: string, font: PDFFont): void {
   const size = parseFloat(m[2]);
   const widget = field.acroField.getWidgets()[0];
   if (!widget || !(size > 0)) return;
-  const room = widget.getRectangle().width - 2 * FIELD_PADDING;
-  const width = font.widthOfTextAtSize(value, size);
-  if (width <= room) return;
-  const fitted = Math.max(MIN_FONT_SIZE, Math.floor((size * room / width) * 10) / 10);
+  const fitted = fittedSize(value, widget.getRectangle().width, size, font);
+  if (fitted >= size) return;
   field.acroField.setDefaultAppearance(da.replace(m[0], `${m[1]} ${fitted} Tf`));
 }
 

@@ -8,7 +8,8 @@ import { mapSummaryToRmdFields } from './rmdMapper';
 import { mapSummaryToSeafarerFields } from './seafarerMapper';
 import { mapSummaryToGermanFields } from './germanMapper';
 import { mapSummaryToNorwegianFields } from './norwegianMapper';
-import { fillSeafarerForm, fillNorwegianForm } from './seafarerPdf';
+import { fillSeafarerForm, fillNorwegianForm, setPageCount } from './seafarerPdf';
+import { appendMapPage } from './mapPage';
 import { appendPhotoPages } from './photoPages';
 import { getPhotosForPdf } from './reportPhotoStore';
 import * as fs from 'fs';
@@ -124,11 +125,15 @@ export function createEmailWorker(): Worker<EmailJobData> {
         try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch { /* ignore */ }
       }
 
+      pdfBuffer = await appendMapPage(pdfBuffer, data.summary);
+
       // Throws rather than sending without them: the job retries, and the
       // officer is never told a report with photos went out when it did not.
       if (data.photoIds?.length && data.photoUserId) {
         pdfBuffer = await appendPhotoPages(pdfBuffer, await getPhotosForPdf(data.photoIds, data.photoUserId));
       }
+
+      pdfBuffer = await setPageCount(pdfBuffer, template);
 
       const filename = reportFilename(template, data.summary);
       const dateStr = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
