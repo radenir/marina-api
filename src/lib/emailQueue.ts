@@ -57,6 +57,8 @@ export type PdfEmailJob = {
    */
   photoIds?: string[];
   photoUserId?: string;
+  /** Cruise speed in knots, for the sailing range on the map. Optional, like the photos. */
+  cruiseSpeed?: number;
 };
 
 export type EmailJobData = SimpleEmailJob | PdfEmailJob;
@@ -125,7 +127,7 @@ export function createEmailWorker(): Worker<EmailJobData> {
         try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch { /* ignore */ }
       }
 
-      pdfBuffer = await appendMapPage(pdfBuffer, data.summary);
+      pdfBuffer = await appendMapPage(pdfBuffer, data.summary, data.cruiseSpeed);
 
       // Throws rather than sending without them: the job retries, and the
       // officer is never told a report with photos went out when it did not.
@@ -187,11 +189,11 @@ export async function enqueuePdfEmail(
   to: string,
   summary: Record<string, string | boolean | null>,
   template: PdfTemplate = 'rmd',
-  options?: { tmasId?: string; replyTo?: string; photos?: { ids: string[]; userId: string } },
+  options?: { tmasId?: string; replyTo?: string; cruiseSpeed?: number; photos?: { ids: string[]; userId: string } },
 ): Promise<void> {
-  const { photos, ...tmas } = options ?? {};
+  const { photos, ...rest } = options ?? {};
   await emailQueue.add('send', {
-    type: 'pdf', to, summary, template, ...tmas,
+    type: 'pdf', to, summary, template, ...rest,
     ...(photos ? { photoIds: photos.ids, photoUserId: photos.userId } : {}),
   });
 }

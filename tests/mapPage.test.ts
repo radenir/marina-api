@@ -3,15 +3,19 @@
  * - parsePosition reads the formats that reach the report, and nothing vague
  * - resolvePort returns a port only when exactly one is meant
  * - appendMapPage adds one page to all four templates, and none without a position
+ * - the sailing range appears only with a cruise speed, and its distances are right
  * - the page total on the Norwegian and Danish forms counts the map
  * - the Danish form shrinks a value too wide for its box, and only that
  *
  * No test runner is configured; run directly:
  *     ./node_modules/.bin/tsx tests/mapPage.test.ts [folder to write the PDFs to]
- * Exits non-zero on any failure. Needs pdftk on PATH for the RMD and German forms.
+ * Exits non-zero on any failure. Needs pdftk on PATH for the RMD and German forms,
+ * and pdftotext (poppler) for the sailing range.
  */
-import { readFileSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
 import { PDFDocument, PDFTextField } from 'pdf-lib';
 import { appendMapPage, parsePosition } from '../src/lib/mapPage.js';
 import { winAnsi } from '../src/lib/photoPages.js';
@@ -150,6 +154,35 @@ async function main() {
     const out = await appendMapPage(form, { ...base, ...change });
     check(`${name}: one page added`, (await pageCount(out)) === (await pageCount(form)) + 1);
     if (outDir) writeFileSync(join(outDir, `${name}.pdf`), out);
+  }
+
+  console.log('sailing range');
+  {
+    const text = async (pdf: Buffer) => {
+      const file = join(mkdtempSync(join(tmpdir(), 'marina-map-')), 'map.pdf');
+      writeFileSync(file, pdf);
+      try { return execFileSync('pdftotext', ['-layout', file, '-'], { encoding: 'utf8' }); } finally { rmSync(dirname(file), { recursive: true }); }
+    };
+    const blank = await PDFDocument.create();
+    blank.addPage();
+    const empty = Buffer.from(await blank.save());
+    const sea = { ...base, location: '56.9, 7.2', nearestPort: 'DKEBJ' };
+    const without = await text(await appendMapPage(empty, sea));
+    check('no cruise speed → no range', !/Sailing range|\b(6|12|24) ?h\b|straight line: land/.test(without), without);
+    check('null cruise speed → no range', !(await text(await appendMapPage(empty, sea, null))).includes('Sailing range'));
+    const at12 = await text(await appendMapPage(empty, sea, 12));
+    check('distances are speed x hours', at12.includes('6 h: 72 nm, 12 h: 144 nm, 24 h: 288 nm, 48 h: 576 nm (cruise speed 12 knots)'), at12);
+    check('the caveat is printed', at12.includes('land, route and weather not considered'));
+    for (const h of [6, 12, 24]) check(`${h} h ring is labelled`, new RegExp(`(^|\\s)${h} ?h(\\s|$)`, 'm').test(at12), at12);
+    check('no 48 h ring', !/(^|\s)48 ?h(\s|$)/m.test(at12));
+
+    for (const [name, change] of Object.entries(places)) {
+      for (const speed of [1, 12, 60]) {
+        const out = await appendMapPage(form, { ...base, ...change }, speed);
+        check(`${name} at ${speed} knots: one page added`, (await pageCount(out)) === (await pageCount(form)) + 1);
+        if (outDir) writeFileSync(join(outDir, `${name}-${speed}kn.pdf`), out);
+      }
+    }
   }
 
   if (failures) {

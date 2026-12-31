@@ -1186,6 +1186,22 @@ function photoIdsAllowed(req: Request, res: Response, photoIds: string[] | undef
   return true;
 }
 
+/**
+ * The signed-in officer's cruise speed, for the sailing range on the map.
+ * Undefined when there is none, for partner keys, and when the lookup fails: a
+ * report must not wait for the rings on a map.
+ */
+async function cruiseSpeedOf(req: Request): Promise<number | undefined> {
+  if (req.principal?.type !== 'user') return undefined;
+  try {
+    const { rows } = await query('SELECT cruise_speed_knots FROM users WHERE id = $1', [req.principal.userId]);
+    return rows[0]?.cruise_speed_knots ?? undefined;
+  } catch (err) {
+    console.error('[ai] cruise speed lookup failed, map without sailing range:', (err as Error).message);
+    return undefined;
+  }
+}
+
 const GeneratePdfSchema = z.object({
   summary: z.record(z.string(), z.union([z.string(), z.boolean(), z.null()])),
   // Which PDF template to fill. Defaults to the RMD form for backward compatibility.
@@ -1242,7 +1258,7 @@ aiRouter.post(
       } catch { /* ignore cleanup errors */ }
     }
 
-    pdfBuffer = await appendMapPage(pdfBuffer, summary);
+    pdfBuffer = await appendMapPage(pdfBuffer, summary, await cruiseSpeedOf(req));
 
     // A report the officer believes has photos must not go out without them,
     // so a failure here fails the request rather than dropping the photos.
@@ -1333,7 +1349,10 @@ aiRouter.post(
 
     await enqueuePdfEmail(
       recipient, summary, template,
-      photoIds?.length && principal.type === 'user' ? { photos: { ids: photoIds, userId: principal.userId } } : undefined,
+      {
+        cruiseSpeed: await cruiseSpeedOf(req),
+        ...(photoIds?.length && principal.type === 'user' ? { photos: { ids: photoIds, userId: principal.userId } } : {}),
+      },
     );
 
     const fieldsPopulated = Object.values(summary).filter(
@@ -1414,6 +1433,7 @@ aiRouter.post(
     await enqueuePdfEmail(tmas.email, summary, tmas.template, {
       tmasId: tmas.id,
       replyTo,
+      cruiseSpeed: await cruiseSpeedOf(req),
       ...(photoIds?.length && principal.type === 'user' ? { photos: { ids: photoIds, userId: principal.userId } } : {}),
     });
 

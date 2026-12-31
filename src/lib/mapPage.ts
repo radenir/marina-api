@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   PDFDocument, PDFOperator, PDFOperatorNames, StandardFonts, rgb,
-  pushGraphicsState, popGraphicsState, moveTo, lineTo, closePath, rectangle, clip, endPath, stroke,
+  pushGraphicsState, popGraphicsState, setDashPattern, moveTo, lineTo, closePath, rectangle, clip, endPath, stroke,
   setFillingColor, setStrokingColor, setLineWidth,
   type Color, type PDFFont, type PDFPage,
 } from 'pdf-lib';
@@ -200,8 +200,47 @@ function hasLand(view: View): boolean {
       lon + turn > view.west && lon + turn < view.east && ring[i + 1] > south && ring[i + 1] < north)));
 }
 
+/** Hours of sailing drawn as rings around the ship; the longer ones are only listed. */
+const REGION_HOURS = [6, 12, 24];
+const LISTED_HOURS = [48];
+interface Reach { hours: number; nm: number; ring: Position[] }
+
+/** Points at `nm` from the ship in every direction; on a Mercator map this is not quite a circle. */
+function reach(ship: Position, speed: number, hours: number): Reach {
+  const nm = speed * hours;
+  const d = (nm * 1.852) / 6371;
+  const rad = Math.PI / 180;
+  const [la, lo] = [ship.lat * rad, ship.lon * rad];
+  const ring = Array.from({ length: 180 }, (_, i) => {
+    const b = i * 2 * rad;
+    const lat = Math.asin(Math.sin(la) * Math.cos(d) + Math.cos(la) * Math.sin(d) * Math.cos(b));
+    const lon = lo + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(la), Math.cos(d) - Math.sin(la) * Math.sin(lat));
+    return { lat: lat / rad, lon: lon / rad };
+  });
+  return { hours, nm, ring };
+}
+
+/** A ring around a pole cannot be drawn on this projection. */
+const drawable = (r: Reach, ship: Position) => Math.abs(ship.lat) + (r.nm / 60) < MAX_LAT;
+
+function onLand(p: Position): boolean {
+  let inside = false;
+  for (const s of load().land) {
+    if (p.lat < s.south || p.lat > s.north) continue;
+    const lon = unwrap(p.lon, (s.west + s.east) / 2);
+    if (lon < s.west || lon > s.east) continue;
+    for (const g of s.rings) {
+      for (let i = 0, j = g.length - 2; i < g.length; j = i, i += 2) {
+        if (g[i + 1] > p.lat !== g[j + 1] > p.lat &&
+          lon < ((g[j] - g[i]) * (p.lat - g[i + 1])) / (g[j + 1] - g[i + 1]) + g[i]) inside = !inside;
+      }
+    }
+  }
+  return inside;
+}
+
 /** Fit the ship and the given ports, with room around them for labels. */
-function regionView(box: Box, ship: Position, others: Position[]): View {
+function regionView(box: Box, ship: Position, others: Position[], ring: Position[] = []): View {
   const lons = [ship.lon, ...others.map((p) => unwrap(p.lon, ship.lon))];
   const ys = [ship, ...others].map((p) => mercY(p.lat));
   const [w, e] = [Math.min(...lons), Math.max(...lons)];
@@ -211,10 +250,17 @@ function regionView(box: Box, ship: Position, others: Position[]): View {
   const minSpan = MIN_SPAN_KM / (KM_PER_DEG * cos);
   const spanX = Math.max((e - w) * 1.5, minSpan * (box.w / box.h));
   const spanY = Math.max((n - s) * 1.5, minSpan);
-  let view = new View(box, (w + e) / 2, (s + n) / 2, Math.min(box.w / spanX, box.h / spanY));
+  // The whole of the widest ring as well, with a little air.
+  const ringX = ring.map((p) => unwrap(p.lon, ship.lon));
+  const ringY = ring.map((p) => mercY(p.lat));
+  const x0 = Math.min((w + e - spanX) / 2, ...ringX.map((v) => v + (v - ship.lon) * 0.05));
+  const x1 = Math.max((w + e + spanX) / 2, ...ringX.map((v) => v + (v - ship.lon) * 0.05));
+  const y0 = Math.min((s + n - spanY) / 2, ...ringY.map((v) => v + (v - mercY(ship.lat)) * 0.05));
+  const y1 = Math.max((s + n + spanY) / 2, ...ringY.map((v) => v + (v - mercY(ship.lat)) * 0.05));
+  let view = new View(box, (x0 + x1) / 2, (y0 + y1) / 2, Math.min(box.w / (x1 - x0), box.h / (y1 - y0)));
   // Empty sea tells the reader nothing: step back until there is a coast.
   while (!hasLand(view) && view.east - view.west < 90) {
-    view = new View(box, view.centreLon, (s + n) / 2, view.ptPerDeg / 1.5);
+    view = new View(box, view.centreLon, (y0 + y1) / 2, view.ptPerDeg / 1.5);
   }
   return view;
 }
@@ -275,7 +321,7 @@ function path(points: number[]): PDFOperator[] {
   return ops;
 }
 
-function drawBase(page: PDFPage, view: View): void {
+function drawBase(page: PDFPage, view: View, reaches: Reach[] = []): void {
   const { box } = view;
   const { land, borders } = load();
   const [south, north] = [mercLat(view.bottom), mercLat(view.top)];
@@ -283,6 +329,17 @@ function drawBase(page: PDFPage, view: View): void {
   page.pushOperators(
     pushGraphicsState(), rectangle(box.x, box.y, box.w, box.h), clip(), endPath(),
     setFillingColor(SEA), rectangle(box.x, box.y, box.w, box.h), PDFOperator.of(PDFOperatorNames.FillNonZero),
+    // Under the land, so only the sea is tinted.
+    ...[...reaches].sort((a, b) => b.nm - a.nm).flatMap((r) => {
+      const pts = r.ring.flatMap((q) => [view.x(unwrap(q.lon, view.centreLon)), view.y(q.lat)]);
+      // The sooner, the darker.
+      const t = r.hours <= 6 ? 1 : r.hours <= 12 ? 0.67 : 0.4;
+      return [
+        setFillingColor(rgb(0.87 - 0.23 * t, 0.93 - 0.12 * t, 0.97 - 0.04 * t)), setStrokingColor(NAVY), setLineWidth(0.7),
+        setDashPattern([3, 2], 0), ...path(pts), closePath(), PDFOperator.of(PDFOperatorNames.FillNonZeroAndStroke),
+      ];
+    }),
+    setDashPattern([], 0),
     setFillingColor(LAND), setStrokingColor(COAST), setLineWidth(0.4),
   );
 
@@ -352,6 +409,21 @@ class Labels {
     if (this.free(spot)) this.draw(spot, text, font, size, color, false);
   }
 
+  /** On a ring, at the first bearing that is free and at sea. */
+  onRing(view: View, r: Reach, text: string, font: PDFFont, size: number): void {
+    const w = font.widthOfTextAtSize(text, size) + 4;
+    const h = size + 3;
+    for (let k = 0; k < 90; k++) {
+      // From north-west, alternating outwards.
+      const i = (157 + (k % 2 ? -1 : 1) * Math.ceil(k / 2) + 180) % 180;
+      const [x, y] = view.at(r.ring[i]);
+      const spot = { x: x - w / 2, y: y - h / 2, w, h };
+      if (!this.free(spot) || onLand(r.ring[i])) continue;
+      this.draw(spot, text, font, size, NAVY, true);
+      return;
+    }
+  }
+
   private draw(b: Box, text: string, font: PDFFont, size: number, color: Color, plate: boolean): void {
     this.reserve(b);
     if (plate) this.page.drawRectangle({ x: b.x, y: b.y, width: b.w, height: b.h, color: WHITE, opacity: 0.85 });
@@ -416,7 +488,7 @@ const cut = (s: string, font: PDFFont, size: number, room: number) => {
   return out === s ? s : `${out.slice(0, -3)}...`;
 };
 
-async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position): Promise<Buffer> {
+async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position, speed?: number | null): Promise<Buffer> {
   const doc = await PDFDocument.load(pdf);
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -448,6 +520,11 @@ async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position)
     ].filter(Boolean).join(', '));
   }
 
+  const reaches = (hours: number[]) => (speed ? hours.map((h) => reach(ship, speed, h)).filter((r) => drawable(r, ship)) : []);
+  if (speed) {
+    row('Sailing range', `${[...REGION_HOURS, ...LISTED_HOURS].map((h) => `${h} h: ${h * speed} nm`).join(', ')} (cruise speed ${speed} knots)`);
+  }
+
   // The same port as nearest and destination is one marker.
   const found = ports.flatMap((p) => (p.port ? [p.port] : []));
   const marked = found.filter((p, i) => found.findIndex((q) => q.id === p.id) === i);
@@ -463,12 +540,14 @@ async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position)
   const region: Box = { x: MARGIN, y: regionBottom, w: width, h: y - 12 - regionBottom };
 
   // Around the ship.
+  const nearReach = reaches(REGION_HOURS);
   const near = regionView(region, ship, ports.flatMap(({ title, port }) =>
-    port && (title === 'Nearest port' || distanceKm(ship, port) <= REGION_MAX_KM) ? [port] : []));
-  drawBase(page, near);
+    port && (title === 'Nearest port' || distanceKm(ship, port) <= REGION_MAX_KM) ? [port] : []), nearReach.at(-1)?.ring);
+  drawBase(page, near, nearReach);
   const nearLabels = new Labels(page, region);
   drawScaleBar(page, near, ship.lat, font, nearLabels);
   drawMarkers(page, near, markers, bold, 9, nearLabels);
+  for (const r of nearReach) nearLabels.onRing(near, r, `${r.hours} h`, bold, 8);
   const { countries, cities } = load();
   for (const [name, lon, lat] of countries) {
     nearLabels.centred(...near.at({ lat, lon }), winAnsi(name.toUpperCase()), font, 8, LABEL);
@@ -488,14 +567,14 @@ async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position)
   // The world, centred on the ship so a Pacific crossing is not cut in two, and
   // moved north or south only when the ship would otherwise be off its edge.
   const scale = world.w / 360;
-  const reach = world.h / scale / 2 - 10;
+  const margin = world.h / scale / 2 - 10;
   const shipY = mercY(ship.lat);
-  const overview = new View(world, ship.lon, Math.max(shipY - reach, Math.min(shipY + reach, mercY(12))), scale);
+  const overview = new View(world, ship.lon, Math.max(shipY - margin, Math.min(shipY + margin, mercY(12))), scale);
   drawBase(page, overview);
   drawMarkers(page, overview, markers, bold, 7, new Labels(page, world));
   frame(page, world);
 
-  page.drawText('For orientation only, not for navigation. Position as entered in the report. Map data: Natural Earth.', {
+  page.drawText(`For orientation only, not for navigation. Position as entered in the report.${speed ? ' Range in a straight line: land, route and weather not considered.' : ''} Map data: Natural Earth.`, {
     x: MARGIN, y: MARGIN, size: 7, font, color: LABEL,
   });
 
@@ -507,11 +586,15 @@ async function drawMapPage(pdf: Buffer, summary: MedicalSummary, ship: Position)
  * PDF is returned untouched. A failure here is logged and the report goes out
  * without the map: the coordinates are on the form either way, and a sick
  * seafarer's report must not wait for a picture of the sea.
+ *
+ * `speed` is the cruise speed in the officer's profile, in knots. With it the map
+ * shows how far the ship can sail in 6, 12 and 24 hours, in a straight line;
+ * without it there are no rings.
  */
-export async function appendMapPage(pdf: Buffer, summary: MedicalSummary): Promise<Buffer> {
+export async function appendMapPage(pdf: Buffer, summary: MedicalSummary, speed?: number | null): Promise<Buffer> {
   try {
     const ship = shipPosition(summary);
-    return ship ? await drawMapPage(pdf, summary, ship) : pdf;
+    return ship ? await drawMapPage(pdf, summary, ship, speed) : pdf;
   } catch (err) {
     console.error('[mapPage] report sent without its map:', (err as Error).message);
     return pdf;
